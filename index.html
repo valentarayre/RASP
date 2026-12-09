@@ -31,7 +31,7 @@
   .dato.tercio { grid-column: span 2; }
   .dato small { display: block; color: #8b95a3; font-size: 11px; }
   .dato b { font-size: 16px; white-space: nowrap; }
-  .botones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .botones { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .botones button { font-size: 15px; }
   .botones button.activo { background: #16a34a; }
   .zona { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
@@ -70,7 +70,6 @@
   <div class="botones">
     <button id="btnManual" disabled>Manual</button>
     <button id="btnSeguir" disabled>Seguimiento</button>
-    <button id="btnLuces" disabled>Luces</button>
   </div>
 
   <div class="zona" id="zona">
@@ -88,7 +87,7 @@ const SERVICIO = 0x180c;
 const UUID_CMD = '7a1c0002-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_MANEJO = '7a1c0003-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_TELEMETRIA = '7a1c0004-5f4e-4c8b-9d3a-52a5e1c0ffee';
-const CMD_SEGUIMIENTO = 0x01, CMD_LUCES = 0x02, CMD_MANUAL = 0x03, CMD_PARAR = 0x04;
+const CMD_SEGUIMIENTO = 0x01, CMD_MANUAL = 0x03, CMD_PARAR = 0x04;
 const MODOS = ['Inactivo', 'Seguimiento', 'Manual'];
 const ESTADOS = ['INACTIVO', 'BARRIDO', 'GIRO', 'AVANZAR', 'ESPERAR',
   'AVANCE_BUSQUEDA', 'ESQUIVAR_GIRO', 'ESQUIVAR_AVANCE', 'MANUAL'];
@@ -126,7 +125,7 @@ function mostrarConexion(estado) {
     estado === 'conectado' ? 'Desconectar' :
     estado === 'conectando' ? 'Cancelar' :
     dispositivo ? 'Reconectar' : 'Conectar';
-  for (const id of ['btnManual', 'btnSeguir', 'btnLuces']) $(id).disabled = estado !== 'conectado';
+  for (const id of ['btnManual', 'btnSeguir']) $(id).disabled = estado !== 'conectado';
 }
 
 // ---------- Conexión ----------
@@ -202,7 +201,7 @@ function limpiar() {
   detenerEnvio();
   actualizarJoystick();
   for (const id of ['vModo', 'vEstado', 'vRssi', 'vLuces', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
-  for (const id of ['btnManual', 'btnSeguir', 'btnLuces']) $(id).classList.remove('activo');
+  for (const id of ['btnManual', 'btnSeguir']) $(id).classList.remove('activo');
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
 
@@ -228,7 +227,6 @@ function alRecibirTelemetria(ev) {
   $('vDer').textContent = distancia(6);
   $('btnManual').classList.toggle('activo', modo === 2);
   $('btnSeguir').classList.toggle('activo', modo === 1);
-  $('btnLuces').classList.toggle('activo', luces);
   actualizarJoystick();
 }
 
@@ -339,7 +337,6 @@ $('btnConectar').addEventListener('click', () => {
 });
 $('btnManual').addEventListener('click', () => enviarComando(CMD_MANUAL));
 $('btnSeguir').addEventListener('click', () => enviarComando(CMD_SEGUIMIENTO));
-$('btnLuces').addEventListener('click', () => enviarComando(CMD_LUCES));
 $('btnParar').addEventListener('click', () => {
   soltar();
   enviarComando(CMD_PARAR);
