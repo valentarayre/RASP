@@ -32,9 +32,19 @@
   .dato.entero { grid-column: span 6; }
   .dato small { display: block; color: #8b95a3; font-size: 11px; }
   .dato b { font-size: 16px; white-space: nowrap; }
-  .botones { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .botones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .botones button { font-size: 15px; }
   .botones button.activo { background: #16a34a; }
+  .botones button#btnCalib.activo { background: #7c3aed; }
+  main.calibrando .dato:not(.entero) { display: none; }
+  #calib { display: flex; flex-direction: column; gap: 6px; width: 100%; height: 100%; min-height: 0; }
+  #calib[hidden] { display: none; }
+  #calib .fila { display: flex; gap: 6px; align-items: center; }
+  #calib label { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 14px; color: #aab3c0; }
+  #calib input { width: 90px; min-height: 44px; border-radius: 10px; border: 1px solid #3a4352; background: #1a1f27; color: inherit; font-size: 16px; padding: 0 8px; }
+  #calib button { min-height: 44px; font-size: 15px; padding: 0 14px; }
+  #calRes { background: #14301f; color: #b7f0cc; border-radius: 10px; padding: 6px 10px; font-size: 13px; min-height: 34px; }
+  #calLog { flex: 1; min-height: 0; overflow: auto; background: #0a0d11; border-radius: 10px; padding: 6px; font: 11px/1.35 monospace; color: #c7d0dc; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
   .zona { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
   #joystick {
     position: relative; border-radius: 50%; background: #1a1f27; border: 2px solid #3a4352;
@@ -70,10 +80,19 @@
   <div class="botones">
     <button id="btnManual" disabled>Manual</button>
     <button id="btnSeguir" disabled>Seguimiento</button>
+    <button id="btnCalib">Calibración</button>
   </div>
 
   <div class="zona" id="zona">
     <div id="joystick" class="deshabilitado"><div id="perilla"></div></div>
+    <div id="calib" hidden>
+      <div class="fila"><label>Giro (ms) <input id="calMs" type="number" value="3000" inputmode="numeric"></label><button id="calGiro" disabled>Girar</button></div>
+      <div class="fila"><label>Medir (s) <input id="calSeg" type="number" value="10" inputmode="numeric"></label><button id="calMedir" disabled>Medir RSSI</button></div>
+      <button id="calBarrido" disabled>Barrido de prueba (360°)</button>
+      <div id="calRes">Poné el vehículo en Inactivo (PARAR) y elegí una prueba.</div>
+      <div id="calLog"></div>
+      <button id="calLimpiar">Limpiar log</button>
+    </div>
   </div>
 
   <button id="btnParar">PARAR</button>
@@ -87,6 +106,9 @@ const SERVICIO = 0x180c;
 const UUID_CMD = '7a1c0002-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_MANEJO = '7a1c0003-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_TELEMETRIA = '7a1c0004-5f4e-4c8b-9d3a-52a5e1c0ffee';
+const UUID_LOG = '7a1c0005-5f4e-4c8b-9d3a-52a5e1c0ffee';     // calibración: log del vehículo (texto)
+const UUID_DEBUG = '7a1c0006-5f4e-4c8b-9d3a-52a5e1c0ffee';   // calibración: comandos de prueba
+const DBG_GIRO = 1, DBG_MEDIR = 2, DBG_BARRIDO = 3;
 const CMD_SEGUIMIENTO = 0x01, CMD_MANUAL = 0x03, CMD_PARAR = 0x04;
 const MODOS = ['Inactivo', 'Seguimiento', 'Manual'];
 const ESTADOS = ['INACTIVO', 'BARRIDO', 'GIRO', 'AVANZAR', 'ESPERAR',
@@ -100,14 +122,16 @@ const $ = id => document.getElementById(id);
 const joystick = $('joystick'), perilla = $('perilla');
 
 let dispositivo = null;
-let chCmd = null, chManejo = null;
+let chCmd = null, chManejo = null, chDebug = null;
+const decodificador = new TextDecoder();
+let textoLog = '';
 let conectado = false, conectando = false;
 let modo = 0;
 let wakeLock = null;
 
 // Escrituras GATT: Web Bluetooth no admite dos a la vez
 let ocupado = null;          // promesa de la escritura en curso
-let comandoPendiente = null; // PARAR tiene prioridad sobre el resto
+let pendiente = null;        // {ch, datos, parar}: PARAR tiene prioridad sobre el resto
 
 // Joystick
 let puntero = null;
@@ -155,9 +179,19 @@ async function conectar() {
     chTel.removeEventListener('characteristicvaluechanged', alRecibirTelemetria);
     chTel.addEventListener('characteristicvaluechanged', alRecibirTelemetria);
     await chTel.startNotifications();
+    try {  // firmware sin calibración por BLE: la página sigue funcionando
+      chDebug = await servicio.getCharacteristic(UUID_DEBUG);
+      const chLog = await servicio.getCharacteristic(UUID_LOG);
+      chLog.removeEventListener('characteristicvaluechanged', alRecibirLog);
+      chLog.addEventListener('characteristicvaluechanged', alRecibirLog);
+      await chLog.startNotifications();
+    } catch (e) {
+      chDebug = null;
+    }
     if (!dispositivo.gatt.connected) throw new Error('Se cortó la conexión');
     conectado = true;
     mostrarConexion('conectado');
+    actualizarCalibracion();
     pedirWakeLock();
   } catch (e) {
     if (dispositivo && dispositivo.gatt.connected) dispositivo.gatt.disconnect();
@@ -197,8 +231,8 @@ function alDesconectar() {
 
 function limpiar() {
   conectado = false;
-  chCmd = chManejo = null;
-  comandoPendiente = null;
+  chCmd = chManejo = chDebug = null;
+  pendiente = null;
   modo = 0;
   soltar();
   frenos = 0;
@@ -207,6 +241,7 @@ function limpiar() {
   for (const id of ['vModo', 'vEstado', 'vRssi', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
   $('vRssi').style.color = '';
   for (const id of ['btnManual', 'btnSeguir']) $(id).classList.remove('activo');
+  actualizarCalibracion();
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
 
@@ -246,21 +281,26 @@ function escribir(operacion) {
     .catch(e => { if (conectado) aviso('Error al enviar: ' + e.message); })
     .finally(() => {
       ocupado = null;
-      enviarComandoPendiente();
+      enviarPendiente();
     });
 }
 
-function enviarComando(byte) {
-  if (!conectado) return;
-  if (comandoPendiente !== CMD_PARAR) comandoPendiente = byte;
-  enviarComandoPendiente();
+function encolar(ch, datos, parar) {
+  if (!conectado || !ch) return;
+  if (pendiente && pendiente.parar && !parar) return;
+  pendiente = { ch, datos, parar };
+  enviarPendiente();
 }
 
-function enviarComandoPendiente() {
-  if (ocupado || comandoPendiente === null || !chCmd) return;
-  const byte = comandoPendiente;
-  comandoPendiente = null;
-  escribir(() => chCmd.writeValueWithResponse(new Uint8Array([byte])));
+function enviarComando(byte) {
+  encolar(chCmd, new Uint8Array([byte]), byte === CMD_PARAR);
+}
+
+function enviarPendiente() {
+  if (ocupado || !pendiente) return;
+  const p = pendiente;
+  pendiente = null;
+  escribir(() => p.ch.writeValueWithResponse(p.datos));
 }
 
 // Si hay una escritura en curso, el cuadro se descarta
@@ -280,6 +320,52 @@ function iniciarEnvio() {
 function detenerEnvio() {
   clearInterval(temporizador);
   temporizador = null;
+}
+
+// ---------- Calibración (por BLE, sin WiFi) ----------
+
+function actualizarCalibracion() {
+  const ok = conectado && chDebug !== null;
+  for (const id of ['calGiro', 'calMedir', 'calBarrido']) $(id).disabled = !ok;
+  if (conectado && chDebug === null) {
+    $('calRes').textContent = 'Este firmware no tiene calibración por BLE. Cargá el firmware nuevo.';
+  }
+}
+
+function pedirDebug(op, valor) {
+  const v = Math.max(0, Math.min(65535, Math.round(valor) || 0));
+  encolar(chDebug, new Uint8Array([op, v & 255, v >> 8]), false);
+}
+
+function alRecibirLog(ev) {
+  textoLog += decodificador.decode(ev.target.value, { stream: true });
+  let i;
+  while ((i = textoLog.indexOf('\n')) >= 0) {
+    const linea = textoLog.slice(0, i).trim();
+    textoLog = textoLog.slice(i + 1);
+    if (linea) agregarLog(linea);
+  }
+}
+
+function agregarLog(linea) {
+  const log = $('calLog');
+  const abajo = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+  log.textContent += linea + '\n';
+  if (log.textContent.length > 20000) log.textContent = log.textContent.slice(-12000);
+  if (abajo) log.scrollTop = log.scrollHeight;
+  // resultados importantes arriba, bien visibles
+  if (linea.includes('[CAL]') || linea.includes('[SWEEP] resumen') || linea.includes('[SWEEP] prueba') ||
+      linea.includes('[TEST]') || linea.includes('Barrido:')) {
+    $('calRes').textContent = linea;
+  }
+}
+
+function abrirCalibracion(abrir) {
+  $('calib').hidden = !abrir;
+  joystick.hidden = abrir;
+  $('btnCalib').classList.toggle('activo', abrir);
+  document.querySelector('main').classList.toggle('calibrando', abrir);
+  if (abrir) soltar();
 }
 
 // ---------- Joystick ----------
@@ -346,6 +432,11 @@ $('btnConectar').addEventListener('click', () => {
 });
 $('btnManual').addEventListener('click', () => enviarComando(CMD_MANUAL));
 $('btnSeguir').addEventListener('click', () => enviarComando(CMD_SEGUIMIENTO));
+$('btnCalib').addEventListener('click', () => abrirCalibracion($('calib').hidden));
+$('calGiro').addEventListener('click', () => pedirDebug(DBG_GIRO, +$('calMs').value));
+$('calMedir').addEventListener('click', () => pedirDebug(DBG_MEDIR, +$('calSeg').value));
+$('calBarrido').addEventListener('click', () => pedirDebug(DBG_BARRIDO, 0));
+$('calLimpiar').addEventListener('click', () => { $('calLog').textContent = ''; $('calRes').textContent = ''; });
 $('btnParar').addEventListener('click', () => {
   soltar();
   enviarComando(CMD_PARAR);
