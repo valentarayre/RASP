@@ -29,6 +29,7 @@
   .estado { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
   .dato { grid-column: span 3; background: #1a1f27; border-radius: 10px; padding: 5px 8px; text-align: center; }
   .dato.tercio { grid-column: span 2; }
+  .dato.entero { grid-column: span 6; }
   .dato small { display: block; color: #8b95a3; font-size: 11px; }
   .dato b { font-size: 16px; white-space: nowrap; }
   .botones { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
@@ -60,8 +61,7 @@
   <div class="estado">
     <div class="dato"><small>Modo</small><b id="vModo">-</b></div>
     <div class="dato"><small>Estado</small><b id="vEstado">-</b></div>
-    <div class="dato"><small>RSSI</small><b id="vRssi">-</b></div>
-    <div class="dato"><small>Luces</small><b id="vLuces">-</b></div>
+    <div class="dato entero"><small>RSSI</small><b id="vRssi">-</b></div>
     <div class="dato tercio"><small>Izquierda</small><b id="vIzq">-</b></div>
     <div class="dato tercio"><small>Centro</small><b id="vCen">-</b></div>
     <div class="dato tercio"><small>Derecha</small><b id="vDer">-</b></div>
@@ -200,7 +200,7 @@ function limpiar() {
   frenos = 0;
   detenerEnvio();
   actualizarJoystick();
-  for (const id of ['vModo', 'vEstado', 'vRssi', 'vLuces', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
+  for (const id of ['vModo', 'vEstado', 'vRssi', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
   for (const id of ['btnManual', 'btnSeguir']) $(id).classList.remove('activo');
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
@@ -216,12 +216,11 @@ function alRecibirTelemetria(ev) {
   const d = ev.target.value;
   if (d.byteLength < 7) return;
   modo = d.getUint8(0);
-  const estado = d.getUint8(1), luces = d.getUint8(2) === 1;
+  const estado = d.getUint8(1);
   const distancia = i => d.getUint8(i) === 255 ? 'libre' : d.getUint8(i) + ' cm';
   $('vModo').textContent = MODOS[modo] || modo;
   $('vEstado').textContent = ESTADOS[estado] || estado;
   $('vRssi').textContent = d.getInt8(3) + ' dBm';
-  $('vLuces').textContent = luces ? 'Encendidas' : 'Apagadas';
   $('vIzq').textContent = distancia(4);
   $('vCen').textContent = distancia(5);
   $('vDer').textContent = distancia(6);
