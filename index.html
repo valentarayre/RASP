@@ -87,6 +87,7 @@
     <div id="joystick" class="deshabilitado"><div id="perilla"></div></div>
     <div id="calib" hidden>
       <div class="fila"><label>Giro (ms) <input id="calMs" type="number" value="3000" inputmode="numeric"></label><button id="calGiro" disabled>Girar</button></div>
+      <button id="calGuardar" disabled>Si da 1 vuelta justa: guardar como 360°</button>
       <div class="fila"><label>Medir (s) <input id="calSeg" type="number" value="10" inputmode="numeric"></label><button id="calMedir" disabled>Medir RSSI</button></div>
       <button id="calBarrido" disabled>Barrido de prueba (360°)</button>
       <div id="calRes">Poné el vehículo en Inactivo (PARAR) y elegí una prueba.</div>
@@ -108,7 +109,7 @@ const UUID_MANEJO = '7a1c0003-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_TELEMETRIA = '7a1c0004-5f4e-4c8b-9d3a-52a5e1c0ffee';
 const UUID_LOG = '7a1c0005-5f4e-4c8b-9d3a-52a5e1c0ffee';     // calibración: log del vehículo (texto)
 const UUID_DEBUG = '7a1c0006-5f4e-4c8b-9d3a-52a5e1c0ffee';   // calibración: comandos de prueba
-const DBG_GIRO = 1, DBG_MEDIR = 2, DBG_BARRIDO = 3;
+const DBG_GIRO = 1, DBG_MEDIR = 2, DBG_BARRIDO = 3, DBG_GIRO360 = 4;
 const CMD_SEGUIMIENTO = 0x01, CMD_MANUAL = 0x03, CMD_PARAR = 0x04;
 const MODOS = ['Inactivo', 'Seguimiento', 'Manual'];
 const ESTADOS = ['INACTIVO', 'BARRIDO', 'GIRO', 'AVANZAR', 'ESPERAR',
@@ -192,6 +193,7 @@ async function conectar() {
     conectado = true;
     mostrarConexion('conectado');
     actualizarCalibracion();
+    if (chDebug) pedirDebug(DBG_GIRO360, 0);  // pide el valor actual de 360°
     pedirWakeLock();
   } catch (e) {
     if (dispositivo && dispositivo.gatt.connected) dispositivo.gatt.disconnect();
@@ -326,7 +328,7 @@ function detenerEnvio() {
 
 function actualizarCalibracion() {
   const ok = conectado && chDebug !== null;
-  for (const id of ['calGiro', 'calMedir', 'calBarrido']) $(id).disabled = !ok;
+  for (const id of ['calGiro', 'calGuardar', 'calMedir', 'calBarrido']) $(id).disabled = !ok;
   if (conectado && chDebug === null) {
     $('calRes').textContent = 'Este firmware no tiene calibración por BLE. Cargá el firmware nuevo.';
   }
@@ -353,6 +355,8 @@ function agregarLog(linea) {
   log.textContent += linea + '\n';
   if (log.textContent.length > 20000) log.textContent = log.textContent.slice(-12000);
   if (abajo) log.scrollTop = log.scrollHeight;
+  const m = linea.match(/GIRO_MS_360 = (\d+)/);
+  if (m) $('calMs').value = m[1];  // la caja muestra el 360° vigente en el vehículo
   // resultados importantes arriba, bien visibles
   if (linea.includes('[CAL]') || linea.includes('[SWEEP] resumen') || linea.includes('[SWEEP] prueba') ||
       linea.includes('[TEST]') || linea.includes('Barrido:')) {
@@ -434,6 +438,7 @@ $('btnManual').addEventListener('click', () => enviarComando(CMD_MANUAL));
 $('btnSeguir').addEventListener('click', () => enviarComando(CMD_SEGUIMIENTO));
 $('btnCalib').addEventListener('click', () => abrirCalibracion($('calib').hidden));
 $('calGiro').addEventListener('click', () => pedirDebug(DBG_GIRO, +$('calMs').value));
+$('calGuardar').addEventListener('click', () => pedirDebug(DBG_GIRO360, +$('calMs').value));
 $('calMedir').addEventListener('click', () => pedirDebug(DBG_MEDIR, +$('calSeg').value));
 $('calBarrido').addEventListener('click', () => pedirDebug(DBG_BARRIDO, 0));
 $('calLimpiar').addEventListener('click', () => { $('calLog').textContent = ''; $('calRes').textContent = ''; });
