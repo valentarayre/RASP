@@ -92,6 +92,10 @@ const MODOS = ['Inactivo', 'Seguimiento', 'Manual'];
 const ESTADOS = ['INACTIVO', 'BARRIDO', 'GIRO', 'AVANZAR', 'ESPERAR',
   'AVANCE_BUSQUEDA', 'ESQUIVAR_GIRO', 'ESQUIVAR_AVANCE', 'MANUAL'];
 
+// Zonas de color del RSSI: copiar de src/config.h si cambian
+const RSSI_ZONA_CERCA_DBM = -40;
+const RSSI_ZONA_MEDIA_DBM = -77;
+
 const $ = id => document.getElementById(id);
 const joystick = $('joystick'), perilla = $('perilla');
 
@@ -201,6 +205,7 @@ function limpiar() {
   detenerEnvio();
   actualizarJoystick();
   for (const id of ['vModo', 'vEstado', 'vRssi', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
+  $('vRssi').style.color = '';
   for (const id of ['btnManual', 'btnSeguir']) $(id).classList.remove('activo');
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
@@ -220,7 +225,12 @@ function alRecibirTelemetria(ev) {
   const distancia = i => d.getUint8(i) === 255 ? 'libre' : d.getUint8(i) + ' cm';
   $('vModo').textContent = MODOS[modo] || modo;
   $('vEstado').textContent = ESTADOS[estado] || estado;
-  $('vRssi').textContent = d.getInt8(3) + ' dBm';
+  const rssi = d.getInt8(3);
+  $('vRssi').textContent = rssi + ' dBm';
+  $('vRssi').style.color =
+    rssi >= RSSI_ZONA_CERCA_DBM ? '#9ca3af' :  // gris: cerca, no avanza
+    rssi >= RSSI_ZONA_MEDIA_DBM ? '#fb923c' :  // naranja: media
+    '#ef4444';                                 // rojo: lejos
   $('vIzq').textContent = distancia(4);
   $('vCen').textContent = distancia(5);
   $('vDer').textContent = distancia(6);
