@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0f1216">
+<title>Control RASP</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body {
+    background: #0f1216; color: #e8ecf1; font-family: system-ui, sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  main { display: flex; flex-direction: column; gap: 8px; height: 100vh; height: 100dvh; padding: 10px; max-width: 480px; margin: 0 auto; }
+  button {
+    border: 0; border-radius: 12px; background: #252c36; color: inherit;
+    font: 600 16px system-ui, sans-serif; min-height: 48px; touch-action: manipulation;
+  }
+  button:disabled { opacity: .4; }
+  .conexion { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .indicador { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .punto { width: 14px; height: 14px; border-radius: 50%; background: #6b7480; }
+  .punto.conectando { background: #f5b324; }
+  .punto.conectado { background: #2fd073; }
+  #btnConectar { background: #2563eb; padding: 0 22px; }
+  #aviso { background: #4a3410; color: #ffd98a; border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  #aviso[hidden] { display: none; }
+  .estado { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .dato { grid-column: span 3; background: #1a1f27; border-radius: 10px; padding: 5px 8px; text-align: center; }
+  .dato.tercio { grid-column: span 2; }
+  .dato small { display: block; color: #8b95a3; font-size: 11px; }
+  .dato b { font-size: 16px; white-space: nowrap; }
+  .botones { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .botones button { font-size: 15px; }
+  .botones button.activo { background: #16a34a; }
+  .zona { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  #joystick {
+    position: relative; border-radius: 50%; background: #1a1f27; border: 2px solid #3a4352;
+    touch-action: none;
+  }
+  #perilla {
+    position: absolute; left: 50%; top: 50%; width: 36%; height: 36%; border-radius: 50%;
+    background: #3b82f6; transform: translate(-50%, -50%); pointer-events: none;
+  }
+  #joystick.deshabilitado { opacity: .35; }
+  #joystick.deshabilitado #perilla { background: #6b7480; }
+  #btnParar { background: #dc2626; min-height: 70px; font-size: 26px; letter-spacing: 3px; }
+  #btnParar:active { background: #991b1b; }
+</style>
+</head>
+<body>
+<main>
+  <div class="conexion">
+    <div class="indicador"><span class="punto" id="punto"></span><span id="textoConexion">Desconectado</span></div>
+    <button id="btnConectar">Conectar</button>
+  </div>
+  <div id="aviso" role="alert" hidden></div>
+
+  <div class="estado">
+    <div class="dato"><small>Modo</small><b id="vModo">-</b></div>
+    <div class="dato"><small>Estado</small><b id="vEstado">-</b></div>
+    <div class="dato"><small>RSSI</small><b id="vRssi">-</b></div>
+    <div class="dato"><small>Luces</small><b id="vLuces">-</b></div>
+    <div class="dato tercio"><small>Izquierda</small><b id="vIzq">-</b></div>
+    <div class="dato tercio"><small>Centro</small><b id="vCen">-</b></div>
+    <div class="dato tercio"><small>Derecha</small><b id="vDer">-</b></div>
+  </div>
+
+  <div class="botones">
+    <button id="btnManual" disabled>Manual</button>
+    <button id="btnSeguir" disabled>Seguimiento</button>
+    <button id="btnLuces" disabled>Luces</button>
+  </div>
+
+  <div class="zona" id="zona">
+    <div id="joystick" class="deshabilitado"><div id="perilla"></div></div>
+  </div>
+
+  <button id="btnParar">PARAR</button>
+</main>
+
+<script>
+'use strict';
+
+// Protocolo fijo del firmware
+const SERVICIO = 0x180c;
+const UUID_CMD = '7a1c0002-5f4e-4c8b-9d3a-52a5e1c0ffee';
+const UUID_MANEJO = '7a1c0003-5f4e-4c8b-9d3a-52a5e1c0ffee';
+const UUID_TELEMETRIA = '7a1c0004-5f4e-4c8b-9d3a-52a5e1c0ffee';
+const CMD_SEGUIMIENTO = 0x01, CMD_LUCES = 0x02, CMD_MANUAL = 0x03, CMD_PARAR = 0x04;
+const MODOS = ['Inactivo', 'Seguimiento', 'Manual'];
+const ESTADOS = ['INACTIVO', 'BARRIDO', 'GIRO', 'AVANZAR', 'ESPERAR',
+  'AVANCE_BUSQUEDA', 'ESQUIVAR_GIRO', 'ESQUIVAR_AVANCE', 'MANUAL'];
+
+const $ = id => document.getElementById(id);
+const joystick = $('joystick'), perilla = $('perilla');
+
+let dispositivo = null;
+let chCmd = null, chManejo = null;
+let conectado = false, conectando = false;
+let modo = 0;
+let wakeLock = null;
+
+// Escrituras GATT: Web Bluetooth no admite dos a la vez
+let ocupado = null;          // promesa de la escritura en curso
+let comandoPendiente = null; // PARAR tiene prioridad sobre el resto
+
+// Joystick
+let puntero = null;
+let izq = 0, der = 0;
+let frenos = 0;              // paquetes 0,0 que faltan mandar
+let temporizador = null;
+
+function aviso(texto) {
+  $('aviso').textContent = texto || '';
+  $('aviso').hidden = !texto;
+  ajustarJoystick();
+}
+
+function mostrarConexion(estado) {
+  $('punto').className = 'punto ' + estado;
+  $('textoConexion').textContent =
+    { desconectado: 'Desconectado', conectando: 'Conectando…', conectado: 'Conectado' }[estado];
+  $('btnConectar').textContent =
+    estado === 'conectado' ? 'Desconectar' :
+    estado === 'conectando' ? 'Cancelar' :
+    dispositivo ? 'Reconectar' : 'Conectar';
+  for (const id of ['btnManual', 'btnSeguir', 'btnLuces']) $(id).disabled = estado !== 'conectado';
+}
+
+// ---------- Conexión ----------
+
+async function conectar() {
+  if (!navigator.bluetooth) return;
+  conectando = true;
+  aviso('');
+  try {
+    if (!dispositivo) {
+      dispositivo = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICIO] }, { namePrefix: 'Vehiculo' }],
+        optionalServices: [SERVICIO]
+      });
+      dispositivo.addEventListener('gattserverdisconnected', alDesconectar);
+    }
+    mostrarConexion('conectando');
+    const servidor = await dispositivo.gatt.connect();
+    const servicio = await servidor.getPrimaryService(SERVICIO);
+    chCmd = await servicio.getCharacteristic(UUID_CMD);
+    chManejo = await servicio.getCharacteristic(UUID_MANEJO);
+    const chTel = await servicio.getCharacteristic(UUID_TELEMETRIA);
+    chTel.removeEventListener('characteristicvaluechanged', alRecibirTelemetria);
+    chTel.addEventListener('characteristicvaluechanged', alRecibirTelemetria);
+    await chTel.startNotifications();
+    if (!dispositivo.gatt.connected) throw new Error('Se cortó la conexión');
+    conectado = true;
+    mostrarConexion('conectado');
+    pedirWakeLock();
+  } catch (e) {
+    if (dispositivo && dispositivo.gatt.connected) dispositivo.gatt.disconnect();
+    limpiar();
+    mostrarConexion('desconectado');
+    // NotFoundError sin dispositivo: el usuario cerró el selector
+    if (!(e.name === 'NotFoundError' && !dispositivo)) aviso('No se pudo conectar: ' + e.message);
+    // La próxima vez se vuelve a mostrar el selector si falló la conexión
+    olvidarDispositivo();
+  } finally {
+    conectando = false;
+  }
+}
+
+function olvidarDispositivo() {
+  if (!dispositivo) return;
+  dispositivo.removeEventListener('gattserverdisconnected', alDesconectar);
+  dispositivo = null;
+  mostrarConexion('desconectado');
+}
+
+function desconectar() {
+  const estaba = conectado;
+  conectado = false; // marca que la desconexión fue pedida
+  if (dispositivo && dispositivo.gatt.connected) dispositivo.gatt.disconnect();
+  limpiar();
+  mostrarConexion('desconectado');
+  if (estaba) aviso('');
+}
+
+function alDesconectar() {
+  if (!conectado) return;
+  limpiar();
+  mostrarConexion('desconectado');
+  aviso('Se perdió la conexión con el vehículo. Tocá Reconectar.');
+}
+
+function limpiar() {
+  conectado = false;
+  chCmd = chManejo = null;
+  comandoPendiente = null;
+  modo = 0;
+  soltar();
+  frenos = 0;
+  detenerEnvio();
+  actualizarJoystick();
+  for (const id of ['vModo', 'vEstado', 'vRssi', 'vLuces', 'vIzq', 'vCen', 'vDer']) $(id).textContent = '-';
+  for (const id of ['btnManual', 'btnSeguir', 'btnLuces']) $(id).classList.remove('activo');
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+async function pedirWakeLock() {
+  if (!('wakeLock' in navigator)) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* no es crítico */ }
+}
+
+// ---------- Telemetría ----------
+
+function alRecibirTelemetria(ev) {
+  const d = ev.target.value;
+  if (d.byteLength < 7) return;
+  modo = d.getUint8(0);
+  const estado = d.getUint8(1), luces = d.getUint8(2) === 1;
+  const distancia = i => d.getUint8(i) === 255 ? 'libre' : d.getUint8(i) + ' cm';
+  $('vModo').textContent = MODOS[modo] || modo;
+  $('vEstado').textContent = ESTADOS[estado] || estado;
+  $('vRssi').textContent = d.getInt8(3) + ' dBm';
+  $('vLuces').textContent = luces ? 'Encendidas' : 'Apagadas';
+  $('vIzq').textContent = distancia(4);
+  $('vCen').textContent = distancia(5);
+  $('vDer').textContent = distancia(6);
+  $('btnManual').classList.toggle('activo', modo === 2);
+  $('btnSeguir').classList.toggle('activo', modo === 1);
+  $('btnLuces').classList.toggle('activo', luces);
+  actualizarJoystick();
+}
+
+// ---------- Escrituras ----------
+
+function escribir(operacion) {
+  ocupado = operacion()
+    .catch(e => { if (conectado) aviso('Error al enviar: ' + e.message); })
+    .finally(() => {
+      ocupado = null;
+      enviarComandoPendiente();
+    });
+}
+
+function enviarComando(byte) {
+  if (!conectado) return;
+  if (comandoPendiente !== CMD_PARAR) comandoPendiente = byte;
+  enviarComandoPendiente();
+}
+
+function enviarComandoPendiente() {
+  if (ocupado || comandoPendiente === null || !chCmd) return;
+  const byte = comandoPendiente;
+  comandoPendiente = null;
+  escribir(() => chCmd.writeValueWithResponse(new Uint8Array([byte])));
+}
+
+// Si hay una escritura en curso, el cuadro se descarta
+function enviarManejo() {
+  if (!conectado || modo !== 2 || !chManejo) { frenos = 0; detenerEnvio(); return; }
+  if (ocupado) return;
+  const activo = puntero !== null;
+  const datos = new Int8Array(activo ? [izq, der] : [0, 0]);
+  escribir(() => chManejo.writeValueWithoutResponse(datos));
+  if (!activo && --frenos <= 0) detenerEnvio();
+}
+
+function iniciarEnvio() {
+  if (!temporizador) temporizador = setInterval(enviarManejo, 100);
+}
+
+function detenerEnvio() {
+  clearInterval(temporizador);
+  temporizador = null;
+}
+
+// ---------- Joystick ----------
+
+function actualizarJoystick() {
+  const habilitado = conectado && modo === 2;
+  joystick.classList.toggle('deshabilitado', !habilitado);
+  if (!habilitado) soltar();
+}
+
+function mover(ev) {
+  const r = joystick.getBoundingClientRect();
+  const radio = r.width / 2;
+  let x = (ev.clientX - r.left - radio) / radio;
+  let y = (r.top + radio - ev.clientY) / radio; // positivo = adelante
+  const largo = Math.hypot(x, y);
+  if (largo > 1) { x /= largo; y /= largo; }
+  perilla.style.left = (50 + x * 32) + '%';
+  perilla.style.top = (50 - y * 32) + '%';
+
+  if (Math.abs(x) < 0.1) x = 0;
+  if (Math.abs(y) < 0.1) y = 0;
+  const l = y + x, d = y - x;
+  const m = Math.max(1, Math.abs(l), Math.abs(d));
+  izq = Math.round(100 * l / m);
+  der = Math.round(100 * d / m);
+}
+
+function soltar() {
+  perilla.style.left = perilla.style.top = '50%';
+  izq = der = 0;
+  if (puntero === null) return;
+  puntero = null;
+  frenos = 3;
+  enviarManejo();
+}
+
+joystick.addEventListener('pointerdown', ev => {
+  if (!conectado || modo !== 2 || puntero !== null) return;
+  ev.preventDefault();
+  puntero = ev.pointerId;
+  joystick.setPointerCapture(puntero);
+  mover(ev);
+  enviarManejo();
+  iniciarEnvio();
+});
+joystick.addEventListener('pointermove', ev => { if (ev.pointerId === puntero) mover(ev); });
+for (const tipo of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  joystick.addEventListener(tipo, ev => { if (ev.pointerId === puntero) soltar(); });
+}
+
+// El joystick ocupa el espacio libre, para que no haya scroll
+function ajustarJoystick() {
+  const zona = $('zona');
+  const lado = Math.max(0, Math.min(zona.clientWidth, zona.clientHeight, 300));
+  joystick.style.width = joystick.style.height = lado + 'px';
+}
+
+// ---------- Eventos ----------
+
+$('btnConectar').addEventListener('click', () => {
+  if (conectado || conectando) desconectar();
+  else conectar();
+});
+$('btnManual').addEventListener('click', () => enviarComando(CMD_MANUAL));
+$('btnSeguir').addEventListener('click', () => enviarComando(CMD_SEGUIMIENTO));
+$('btnLuces').addEventListener('click', () => enviarComando(CMD_LUCES));
+$('btnParar').addEventListener('click', () => {
+  soltar();
+  enviarComando(CMD_PARAR);
+});
+
+// Al salir de la página se suelta el joystick (el vehículo además frena solo a los 500 ms)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) soltar();
+  else if (conectado) pedirWakeLock();
+});
+window.addEventListener('blur', soltar);
+window.addEventListener('resize', ajustarJoystick);
+
+mostrarConexion('desconectado');
+if (!navigator.bluetooth) {
+  $('btnConectar').disabled = true;
+  aviso('Este navegador no soporta Web Bluetooth. Abrí la página con Chrome en Android (por HTTPS).');
+}
+ajustarJoystick();
+</script>
+</body>
+</html>
